@@ -333,7 +333,7 @@ class DataLoaderAndCleaner:
         raw_d = self.keep_and_clean_columns(raw_d, ["Date", "Vehicle_No", "Diesel_Litre", "Route"])
         df_d = self._clean_text_and_rows(raw_d, d_name, notices)
 
-        for col in ["Date", "Vehicle_No", "Diesel_Litre"]:
+        for col in ["Date", "Vehicle_No", "Diesel_Litre", "Route"]:
             if col not in df_d.columns:
                 raise InvalidInputFileError(f"Missing '{col}' in '{d_name}'.", file_name=d_name)
 
@@ -341,6 +341,13 @@ class DataLoaderAndCleaner:
             if df_d["Vehicle_No"].isna().any():
                 bad_rows = df_d.loc[df_d["Vehicle_No"].isna(), "_excel_row"].astype(int).tolist()
                 raise InvalidInputFileError(f"Vehicle_No missing in '{d_name}' at row(s): {bad_rows}.", file_name=d_name)
+
+
+            bad_rows = df_d["Route"].isna() | (df_d["Route"].astype(str).str.strip() == "")
+            if bad_rows.any():
+                rows = [int(i) + 2 for i in df_d.index[bad_rows]]
+                raise InvalidInputFileError(f"Diesel file mein Route blank hai (rows: {rows}).")
+
 
             df_d["Date"] = self._parse_any_date(df_d["Date"], d_name, df_d["_excel_row"], date_format)
             df_d["Vehicle_No"] = df_d["Vehicle_No"].astype(str).apply(
@@ -379,7 +386,7 @@ class DataLoaderAndCleaner:
         raw_a = self.keep_and_clean_columns(raw_a, ["Date", "Vehicle_No", "Advance", "Remark", "Route"])
         df_a = self._clean_text_and_rows(raw_a, a_name, notices)
 
-        for col in ["Date", "Vehicle_No", "Advance"]:
+        for col in ["Date", "Vehicle_No", "Advance", "Route"]:
             if col not in df_a.columns:
                 raise InvalidInputFileError(f"Missing '{col}' in '{a_name}'.", file_name=a_name)
 
@@ -387,6 +394,11 @@ class DataLoaderAndCleaner:
             if df_a["Vehicle_No"].isna().any():
                 bad_rows = df_a.loc[df_a["Vehicle_No"].isna(), "_excel_row"].astype(int).tolist()
                 raise InvalidInputFileError(f"Vehicle_No missing in '{a_name}' at row(s): {bad_rows}.", file_name=a_name)
+
+            bad_rows = df_a["Route"].isna() | (df_a["Route"].astype(str).str.strip() == "")
+            if bad_rows.any():
+                rows = [int(i) + 2 for i in df_a.index[bad_rows]]
+                raise InvalidInputFileError(f"Advance file mein Route blank hai (rows: {rows}).")
 
             df_a["Date"] = self._parse_any_date(df_a["Date"], a_name, df_a["_excel_row"], date_format)
             df_a["Vehicle_No"] = df_a["Vehicle_No"].astype(str).apply(
@@ -474,6 +486,8 @@ class DataLoaderAndCleaner:
             w_name = Path(getattr(w_file, "name", None) or str(w_file)).name
             # Extract route name from file name and normalize to uppercase
             route_name = re.sub(r"\s+", " ", Path(w_name).stem.strip().upper())
+            if not route_name:
+                raise InvalidInputFileError(f"Weight file '{w_name}' se Route nahi mila.")
 
             if route_name not in valid_routes:
                 raise RouteConfigMismatchError(
@@ -481,6 +495,7 @@ class DataLoaderAndCleaner:
                     unmatched_routes=[route_name],
                     source_name=w_name,
                 )
+
 
             try:
                 if hasattr(w_file, "seek"):
@@ -513,6 +528,7 @@ class DataLoaderAndCleaner:
                     f"Vehicle_No is missing in '{w_name}' at row(s): {bad_rows}.",
                     file_name=w_name,
                 )
+
 
             df_w["Date"] = self._parse_any_date(df_w["Date"], w_name, df_w["_excel_row"], date_format)
             # Remove hyphens and spaces from Vehicle_No so 'GJ-31T-1914' and 'gj 31t 1914' match cleanly
