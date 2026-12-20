@@ -565,10 +565,7 @@ class BillingStreamlitApp:
             layout="wide",
         )
         st.title(f"{self.COMPANY_NAME} — Automated Vehicle Billing")
-        st.caption(
-            "Upload route-named factory weight files, Route_Config.xlsx, Diesel File, and Advance File "
-            "to generate individual A4 xerox-ready vehicle bills."
-        )
+        
 
         weight_files, config_file, diesel_file, advance_file, date_format, generate_clicked = self.render_upload_section()
 
@@ -578,6 +575,11 @@ class BillingStreamlitApp:
         selected_key = self.render_download_and_search_section()
         if selected_key is not None:
             self.render_printable_bill_preview(selected_key)
+
+        st.markdown(
+        "<div style='text-align:center; color:#888; font-size:0.75rem; margin-top:6.5rem;'>Made by Yash</div>",
+        unsafe_allow_html=True,
+    )
 
 
 if __name__ == "__main__":
