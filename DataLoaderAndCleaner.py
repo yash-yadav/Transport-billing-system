@@ -5,7 +5,7 @@ Simple, short, and robust data loading and cleaning for the carting billing syst
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 import re
 from typing import Any, BinaryIO, Sequence
@@ -23,6 +23,7 @@ class CleanedInputs:
     weight_df: pd.DataFrame
     daily_log_df: pd.DataFrame
     notices: list[str]
+    oil_by_vehicle_route: dict[tuple[str, str], float] = field(default_factory=dict)
 
 
 class DataLoaderAndCleaner:
@@ -263,7 +264,7 @@ class DataLoaderAndCleaner:
             raw_df = pd.read_excel(config_file, sheet_name="Route_Config", engine="openpyxl")
             raw_df = self.keep_and_clean_columns(
                     raw_df,
-                    ["Route", "Per_Ton_Rate", "Diesel_Rate"]
+                    ["Route", "Bagasse_Type", "Per_Ton_Rate", "Diesel_Rate"]
                 )
         except Exception as exc:
             raise InvalidInputFileError(
@@ -274,7 +275,7 @@ class DataLoaderAndCleaner:
 
         df = self._clean_text_and_rows(raw_df, file_name, notices)
 
-        required = ["Route", "Per_Ton_Rate", "Diesel_Rate"]
+        required = ["Route", "Bagasse_Type", "Per_Ton_Rate", "Diesel_Rate"]
         missing_cols = [c for c in required if c not in df.columns]
         if missing_cols:
             raise InvalidInputFileError(
@@ -292,8 +293,17 @@ class DataLoaderAndCleaner:
                 sheet_name="Route_Config",
             )
 
-        # Normalize Route name to uppercase without extra spaces
+        if df["Bagasse_Type"].isna().any():
+            bad_rows = df.loc[df["Bagasse_Type"].isna(), "_excel_row"].astype(int).tolist()
+            raise InvalidInputFileError(
+                f"Bagasse_Type is missing in '{file_name}' at row(s): {bad_rows}.",
+                file_name=file_name,
+                sheet_name="Route_Config",
+            )
+
+        # Normalize Route and Bagasse_Type to uppercase without extra spaces
         df["Route"] = df["Route"].astype(str).apply(lambda s: re.sub(r"\s+", " ", s.strip().upper()))
+        df["Bagasse_Type"] = df["Bagasse_Type"].astype(str).apply(lambda s: re.sub(r"\s+", " ", s.strip().upper()))
         df["Per_Ton_Rate"] = self._clean_number(
             df["Per_Ton_Rate"], "Per_Ton_Rate", file_name, df["_excel_row"], round_to=2, allow_zero=False
         )
@@ -301,7 +311,10 @@ class DataLoaderAndCleaner:
             df["Diesel_Rate"], "Diesel_Rate", file_name, df["_excel_row"], round_to=2, allow_zero=False
         )
 
-        return df[["Route", "Per_Ton_Rate", "Diesel_Rate"]].drop_duplicates(subset=["Route"], keep="last").reset_index(drop=True)
+        return df[["Route", "Bagasse_Type", "Per_Ton_Rate", "Diesel_Rate"]].drop_duplicates(
+            subset=["Route", "Bagasse_Type"], keep="last"
+        ).reset_index(drop=True)
+
 
 
     def _clean_and_merge_diesel_advance(
@@ -311,6 +324,7 @@ class DataLoaderAndCleaner:
         valid_routes: set[str],
         date_format: str,
         notices: list[str],
+        weight_df: pd.DataFrame | None = None,
     ) -> pd.DataFrame:
         """
         Read Diesel and Advance files separately, clean columns/dates/numbers,
@@ -330,24 +344,29 @@ class DataLoaderAndCleaner:
                 file_name=d_name,
             ) from exc
 
-        raw_d = self.keep_and_clean_columns(raw_d, ["Date", "Vehicle_No", "Diesel_Litre", "Route"])
+        raw_d = self.keep_and_clean_columns(
+            raw_d, ["Date", "Vehicle_No", "Diesel_Litre", "Route", "Remark", "Total", "Rate"]
+        )
         df_d = self._clean_text_and_rows(raw_d, d_name, notices)
 
         for col in ["Date", "Vehicle_No", "Diesel_Litre", "Route"]:
             if col not in df_d.columns:
                 raise InvalidInputFileError(f"Missing '{col}' in '{d_name}'.", file_name=d_name)
 
+        oil_map: dict[tuple[str, str], float] = {}
+
         if not df_d.empty:
             if df_d["Vehicle_No"].isna().any():
                 bad_rows = df_d.loc[df_d["Vehicle_No"].isna(), "_excel_row"].astype(int).tolist()
-                raise InvalidInputFileError(f"Vehicle_No missing in '{d_name}' at row(s): {bad_rows}.", file_name=d_name)
-
+                raise InvalidInputFileError(
+                    f"Vehicle_No missing in '{d_name}' at row(s): {bad_rows}.",
+                    file_name=d_name,
+                )
 
             bad_rows = df_d["Route"].isna() | (df_d["Route"].astype(str).str.strip() == "")
             if bad_rows.any():
                 rows = [int(i) + 2 for i in df_d.index[bad_rows]]
                 raise InvalidInputFileError(f"Diesel file mein Route blank hai (rows: {rows}).")
-
 
             df_d["Date"] = self._parse_any_date(df_d["Date"], d_name, df_d["_excel_row"], date_format)
             df_d["Vehicle_No"] = df_d["Vehicle_No"].astype(str).apply(
@@ -362,6 +381,34 @@ class DataLoaderAndCleaner:
                 )
             else:
                 df_d["Route"] = ""
+
+            oil_map: dict[tuple[str, str], float] = {}
+            if not df_d.empty and "Remark" in df_d.columns:
+                remark_str = df_d["Remark"].fillna("").astype(str).str.lower()
+                oil_mask = remark_str.str.contains("oil", na=False)
+
+                if oil_mask.any():
+                    oil_df = df_d.loc[oil_mask].copy()
+                    oil_df["Route"] = oil_df["Route"].fillna("").astype(str).str.strip().str.upper()
+                    oil_df["Vehicle_No"] = oil_df["Vehicle_No"].astype(str).str.strip().str.upper()
+
+                    def _to_num(col_name: str) -> pd.Series:
+                        if col_name not in oil_df.columns:
+                            return pd.Series(float("nan"), index=oil_df.index, dtype="float64")
+                        cleaned = oil_df[col_name].astype(str).str.replace(",", "", regex=False).str.strip()
+                        return pd.to_numeric(cleaned, errors="coerce")
+
+                    total_amt = _to_num("Total")
+                    rates = _to_num("Rate")
+                    litres = pd.to_numeric(oil_df["Diesel_Litre"], errors="coerce").fillna(0.0)
+
+                    oil_df["Oil_Amount"] = total_amt.fillna(litres * rates).fillna(0.0).round(2)
+                    oil_map = oil_df.groupby(["Vehicle_No", "Route"])["Oil_Amount"].sum().round(2).to_dict()
+
+                    df_d = df_d.loc[~oil_mask].copy()
+                    # print("OIL_ROWS_DEBUG:")
+                    # cols_to_show = [c for c in ["Date", "Vehicle_No", "Route", "Diesel_Litre", "Total", "Rate", "Remark", "Oil_Amount"] if c in oil_df.columns]
+                    # print(oil_df[cols_to_show].to_string())
 
             d_grouped = (
                 df_d.groupby(["Date", "Vehicle_No", "Route"], as_index=False)["Diesel_Litre"]
@@ -386,19 +433,17 @@ class DataLoaderAndCleaner:
         raw_a = self.keep_and_clean_columns(raw_a, ["Date", "Vehicle_No", "Advance", "Remark", "Route"])
         df_a = self._clean_text_and_rows(raw_a, a_name, notices)
 
-        for col in ["Date", "Vehicle_No", "Advance", "Route"]:
+        for col in ["Date", "Vehicle_No", "Advance"]:
             if col not in df_a.columns:
                 raise InvalidInputFileError(f"Missing '{col}' in '{a_name}'.", file_name=a_name)
 
         if not df_a.empty:
             if df_a["Vehicle_No"].isna().any():
                 bad_rows = df_a.loc[df_a["Vehicle_No"].isna(), "_excel_row"].astype(int).tolist()
-                raise InvalidInputFileError(f"Vehicle_No missing in '{a_name}' at row(s): {bad_rows}.", file_name=a_name)
-
-            bad_rows = df_a["Route"].isna() | (df_a["Route"].astype(str).str.strip() == "")
-            if bad_rows.any():
-                rows = [int(i) + 2 for i in df_a.index[bad_rows]]
-                raise InvalidInputFileError(f"Advance file mein Route blank hai (rows: {rows}).")
+                raise InvalidInputFileError(
+                    f"Vehicle_No missing in '{a_name}' at row(s): {bad_rows}.",
+                    file_name=a_name,
+                )
 
             df_a["Date"] = self._parse_any_date(df_a["Date"], a_name, df_a["_excel_row"], date_format)
             df_a["Vehicle_No"] = df_a["Vehicle_No"].astype(str).apply(
@@ -412,12 +457,26 @@ class DataLoaderAndCleaner:
                 if "Remark" in df_a.columns
                 else ""
             )
-            if "Route" in df_a.columns:
-                df_a["Route"] = df_a["Route"].fillna("").astype(str).apply(
-                    lambda r: re.sub(r"\s+", " ", r.strip().upper())
-                )
-            else:
-                df_a["Route"] = ""
+
+            # Auto-assign Advance Route from vehicle's most frequent Route in weight_df
+            top_route_map: dict[str, str] = {}
+            if weight_df is not None and not weight_df.empty:
+                valid_w = weight_df[weight_df["Route"].fillna("").astype(str).str.strip() != ""]
+                if not valid_w.empty:
+                    top_route_map = (
+                        valid_w.groupby("Vehicle_No")["Route"]
+                        .agg(lambda s: s.value_counts().index[0])
+                        .to_dict()
+                    )
+
+            advance_vehicles = sorted(set(df_a["Vehicle_No"].dropna()))
+            for veh in advance_vehicles:
+                if veh not in top_route_map:
+                    notices.append(
+                        f"{veh} ne advance liya hai, lekin weight file mein uska record nahi hai."
+                    )
+
+            df_a["Route"] = df_a["Vehicle_No"].map(top_route_map).fillna("")
 
             a_grouped = df_a.groupby(["Date", "Vehicle_No", "Route"], as_index=False).agg(
                 Advance=("Advance", "sum"),
@@ -429,7 +488,7 @@ class DataLoaderAndCleaner:
 
         # 3. Full Outer Join on (Date, Vehicle_No, Route)
         if d_grouped.empty and a_grouped.empty:
-            return pd.DataFrame(columns=empty_cols)
+            return pd.DataFrame(columns=empty_cols), oil_map
 
         merged = pd.merge(
             d_grouped,
@@ -452,7 +511,7 @@ class DataLoaderAndCleaner:
                 source_name=f"{d_name}, {a_name}",
             )
 
-        return merged[empty_cols].reset_index(drop=True)
+        return merged[empty_cols].reset_index(drop=True), oil_map
     
 
     def load_all_inputs(
@@ -462,6 +521,7 @@ class DataLoaderAndCleaner:
         diesel_file: BinaryIO | str | Path,
         advance_file: BinaryIO | str | Path,
         date_format: str,
+
     ) -> CleanedInputs:
         """Load and clean Route_Config, all route-named Weight files, and Daily_Log."""
         
@@ -476,6 +536,7 @@ class DataLoaderAndCleaner:
         notices: list[str] = []
         route_config_df = self.load_route_config(config_file, notices=notices)
         valid_routes = set(route_config_df["Route"])
+        valid_route_bagasse = set(zip(route_config_df["Route"], route_config_df["Bagasse_Type"]))
 
         if not weight_files:
             raise InvalidInputFileError("Please upload at least one route weight Excel file.")
@@ -507,10 +568,10 @@ class DataLoaderAndCleaner:
                     file_name=w_name,
                 ) from exc
 
-            raw_w = self.keep_and_clean_columns(raw_w, ["Date", "Vehicle_No", "Weight"])
+            raw_w = self.keep_and_clean_columns(raw_w, ["Date", "Vehicle_No", "Weight", "Bagasse_Type"])
             df_w = self._clean_text_and_rows(raw_w, w_name, notices)
 
-            req_w = ["Date", "Vehicle_No", "Weight"]
+            req_w = ["Date", "Vehicle_No", "Weight", "Bagasse_Type"]
             missing_w = [c for c in req_w if c not in df_w.columns]
             if missing_w:
                 raise InvalidInputFileError(
@@ -529,31 +590,49 @@ class DataLoaderAndCleaner:
                     file_name=w_name,
                 )
 
+            if df_w["Bagasse_Type"].isna().any():
+                bad_rows = df_w.loc[df_w["Bagasse_Type"].isna(), "_excel_row"].astype(int).tolist()
+                raise InvalidInputFileError(
+                    f"Bagasse_Type is missing in '{w_name}' at row(s): {bad_rows}.",
+                    file_name=w_name,
+                )
 
             df_w["Date"] = self._parse_any_date(df_w["Date"], w_name, df_w["_excel_row"], date_format)
             # Remove hyphens and spaces from Vehicle_No so 'GJ-31T-1914' and 'gj 31t 1914' match cleanly
             df_w["Vehicle_No"] = df_w["Vehicle_No"].astype(str).apply(
                 lambda v: re.sub(r"[^A-Z0-9]", "", v.strip().upper())
             )
+            df_w["Bagasse_Type"] = df_w["Bagasse_Type"].astype(str).apply(
+                lambda s: re.sub(r"\s+", " ", s.strip().upper())
+            )
             df_w["Weight"] = self._clean_number(
                 df_w["Weight"], "Weight", w_name, df_w["_excel_row"], round_to=3, allow_zero=True
             )
             df_w["Route"] = route_name
 
-            weight_frames.append(df_w[["Date", "Vehicle_No", "Weight", "Route"]])
+            unmatched_types = sorted({bt for bt in df_w["Bagasse_Type"] if (route_name, bt) not in valid_route_bagasse})
+            if unmatched_types:
+                raise RouteConfigMismatchError(
+                    f"Route '{route_name}' with Bagasse_Type {unmatched_types} in '{w_name}' is not in Route_Config.",
+                    unmatched_routes=[f"{route_name} ({bt})" for bt in unmatched_types],
+                    source_name=w_name,
+                )
+
+            weight_frames.append(df_w[["Date", "Vehicle_No", "Weight", "Route", "Bagasse_Type"]])
 
         combined_weight_df = (
             pd.concat(weight_frames, ignore_index=True)
             if weight_frames
-            else pd.DataFrame(columns=["Date", "Vehicle_No", "Weight", "Route"])
+            else pd.DataFrame(columns=["Date", "Vehicle_No", "Weight", "Route", "Bagasse_Type"])
         )
 
-        cleaned_log_df = self._clean_and_merge_diesel_advance(
+        cleaned_log_df, oil_map = self._clean_and_merge_diesel_advance(
             diesel_file=diesel_file,
             advance_file=advance_file,
             valid_routes=valid_routes,
             date_format=date_format,
             notices=notices,
+            weight_df=combined_weight_df,
         )
 
     
@@ -563,4 +642,5 @@ class DataLoaderAndCleaner:
             weight_df=combined_weight_df,
             daily_log_df=cleaned_log_df,
             notices=notices,
+            oil_by_vehicle_route=oil_map,
         )

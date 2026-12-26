@@ -173,7 +173,9 @@ class BillingStreamlitApp:
                 merged_df = self.aggregator.merge_by_route_and_attach_rates(
                     w_grouped, l_grouped, cleaned.route_config_df
                 )
-                vehicle_datasets, summary_df = self.aggregator.build_vehicle_route_packages(merged_df)
+                vehicle_datasets, summary_df = self.aggregator.build_vehicle_route_packages(merged_df, 
+                    oil_by_vehicle_route=cleaned.oil_by_vehicle_route                                                                            
+                )
 
                 # Step 3: Build multi-sheet Excel workbook with Class 3
                 workbook_bytes: bytes = self.builder.build_workbook(
@@ -206,10 +208,10 @@ class BillingStreamlitApp:
                 "Please verify that all uploaded Excel files are closed in Excel and properly formatted."
             )
 
-    def render_download_and_search_section(self) -> tuple[str, str] | None:
+    def render_download_and_search_section(self) -> tuple[str, str, str] | None:
         """
         Display the complete Excel download button, consolidated summary table,
-        and searchable vehicle-route dropdown.
+        and searchable vehicle-route-bagasse dropdown.
         """
         processed: dict[str, Any] | None = st.session_state.get(self.STATE_PROCESSED)
         workbook_bytes: bytes | None = st.session_state.get(self.STATE_WORKBOOK_BYTES)
@@ -239,16 +241,28 @@ class BillingStreamlitApp:
                 "A4 print-ready vehicle sheets."
             )
 
-
         keys = list(processed["vehicle_datasets"].keys())
-        label_to_key = {f"{veh}  |  {route}": (veh, route) for veh, route in keys}
+        label_to_key: dict[str, tuple[str, str, str]] = {}
+        for key in keys:
+            if len(key) == 3:
+                veh, route, bagasse = key
+            else:
+                veh, route = key
+                bagasse = ""
+            bag_label = str(bagasse).strip() or "GENERAL"
+            label_to_key[f"{veh} | {route} | {bag_label}"] = (
+                str(veh),
+                str(route),
+                str(bagasse),
+            )
+
         labels = list(label_to_key.keys())
 
         selected_label = st.selectbox(
             "Search & Select Vehicle (type digits like '19' to filter '1914'):",
             options=labels,
             index=0,
-            help="Click and type any part of the vehicle number or route name to filter instantly.",
+            help="Click and type any part of the vehicle number, route name, or bagasse type to filter instantly.",
         )
 
         return label_to_key[selected_label]
@@ -261,6 +275,7 @@ class BillingStreamlitApp:
         self,
         vehicle_no: str,
         route_name: str,
+        bagasse_type: str,
         df: pd.DataFrame,
     ) -> str:
         """Build an exact A4 print-ready HTML document matching JAY JALARAM CARTING."""
@@ -301,12 +316,14 @@ class BillingStreamlitApp:
         total_diesel_ltr = round(float(df["Diesel_Litre"].sum()), 2)
         total_diesel_amt = round(float((df["Diesel_Litre"] * diesel_rate).sum()), 2)
         total_advance = round(float(df["Advance"].sum()), 2)
+        total_oil = round(float(df["Oil_Amount"].iloc[0]), 2) if "Oil_Amount" in df.columns else 0.0
         freight_total = round(total_weight * per_ton_rate, 2)
-        net_payable = round(freight_total - total_advance - total_diesel_amt, 2)
+        net_payable = round(freight_total - total_advance - total_diesel_amt - total_oil, 2)
 
         safe_company = html.escape(self.COMPANY_NAME)
         safe_vehicle = html.escape(vehicle_no)
         safe_route = html.escape(route_name)
+        safe_bagasse = html.escape((bagasse_type or "").strip() or "GENERAL")
 
         return f"""
         <!DOCTYPE html>
@@ -453,8 +470,9 @@ class BillingStreamlitApp:
                         <th colspan="10" class="banner">{safe_company}</th>
                     </tr>
                     <tr class="sub-banner">
-                        <th colspan="4">{safe_vehicle}</th>
-                        <th colspan="6">{safe_route}</th>
+                        <th colspan="3">{safe_vehicle}</th>
+                        <th colspan="4">{safe_route}</th>
+                        <th colspan="3">{safe_bagasse}</th>
                     </tr>
                     <tr class="col-head">
                         <th style="width: 4.5%;">NO</th>
@@ -528,6 +546,10 @@ class BillingStreamlitApp:
                                 <td class="bold">DISEL</td>
                                 <td class="right bold">{self._format_num(total_diesel_amt, 2)}</td>
                             </tr>
+                            <tr>
+                                <td class="bold">OIL</td>
+                                <td class="right bold">{self._format_num(total_oil, 2)}</td>
+                            </tr>
                             <tr class="net-row">
                                 <td>NET PAYABLE</td>
                                 <td class="right">{self._format_num(net_payable, 2)}</td>
@@ -540,20 +562,21 @@ class BillingStreamlitApp:
         </html>
         """
 
-    def render_printable_bill_preview(self, selected_key: tuple[str, str]) -> None:
+    def render_printable_bill_preview(self, selected_key: tuple[str, str, str]) -> None:
         """
-        Render the A4 printable bill preview for the selected (vehicle_no, route_name)
+        Render the A4 printable bill preview for the selected (vehicle_no, route_name, bagasse_type)
         along with a 1-click Print / Xerox button.
         """
         processed: dict[str, Any] | None = st.session_state.get(self.STATE_PROCESSED)
         if processed is None or selected_key not in processed["vehicle_datasets"]:
             return
 
-        vehicle_no, route_name = selected_key
+        vehicle_no, route_name, bagasse_type = selected_key
         df = processed["vehicle_datasets"][selected_key]
 
-        st.subheader(f"3. A4 Xerox Preview — {vehicle_no} ({route_name})")
-        html_doc = self._build_a4_html(vehicle_no, route_name, df)
+        bag_label = str(bagasse_type).strip() or "GENERAL"
+        st.subheader(f"3. A4 Xerox Preview — {vehicle_no} | {route_name} | {bag_label}")
+        html_doc = self._build_a4_html(vehicle_no, route_name, bagasse_type, df)
 
         estimated_height = max(560, 340 + len(df) * 24)
         components.html(html_doc, height=estimated_height, scrolling=True)

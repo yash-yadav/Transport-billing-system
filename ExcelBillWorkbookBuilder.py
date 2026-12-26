@@ -33,7 +33,7 @@ class ExcelBillWorkbookBuilder:
         reg_font = Font(name="Arial", size=10)
 
         # Title Banner
-        ws.merge_cells("A1:J1")
+        ws.merge_cells("A1:K1")
         ws["A1"] = f"{self.company_name} — CONSOLIDATED BILLING SUMMARY"
         ws["A1"].font = Font(name="Arial", size=13, bold=True)
         ws["A1"].alignment = Alignment(horizontal="center", vertical="center")
@@ -43,6 +43,7 @@ class ExcelBillWorkbookBuilder:
         headers = [
             "Vehicle_No",
             "Route",
+            "Bagasse_Type",
             "Total_Weight",
             "Per_Ton_Rate",
             "Freight_Total",
@@ -67,6 +68,7 @@ class ExcelBillWorkbookBuilder:
             values = [
                 row.Vehicle_No,
                 row.Route,
+                getattr(row, "Bagasse_Type", ""),
                 round(float(row.Total_Weight), 3),
                 round(float(row.Per_Ton_Rate), 2),
                 round(float(row.Freight_Total), 2),
@@ -78,14 +80,14 @@ class ExcelBillWorkbookBuilder:
             ]
             for col_idx, val in enumerate(values, start=1):
                 cell = ws.cell(row=row_idx, column=col_idx, value=val)
-                cell.font = bold_font if col_idx == 10 else reg_font
+                cell.font = bold_font if col_idx == 11 else reg_font
                 cell.border = border
                 if row_idx % 2 == 0:
                     cell.fill = zebra_fill
 
-                if col_idx in (1, 2):
+                if col_idx in (1, 2, 3):
                     cell.alignment = Alignment(horizontal="left" if col_idx == 2 else "center", vertical="center")
-                elif col_idx == 3:
+                elif col_idx == 4:
                     cell.number_format = "0.000"
                     cell.alignment = Alignment(horizontal="right", vertical="center")
                 else:
@@ -98,19 +100,19 @@ class ExcelBillWorkbookBuilder:
             ws.cell(row=tot_row, column=1, value="TOTAL").alignment = Alignment(horizontal="center")
             ws.cell(row=tot_row, column=2, value=f"{len(summary_df)} Bills").alignment = Alignment(horizontal="left")
 
-            sum_cols = {3: "0.000", 5: "0.00", 6: "0.00", 8: "0.00", 9: "0.00", 10: "0.00"}
-            for col_idx in range(1, 11):
+            sum_cols = {4: "0.000", 6: "0.00", 7: "0.00", 9: "0.00", 10: "0.00", 11: "0.00"}
+            for col_idx in range(1, 12):
                 cell = ws.cell(row=tot_row, column=col_idx)
                 cell.font = bold_font
                 cell.fill = header_fill
                 cell.border = Border(left=thin, right=thin, top=thick, bottom=Border(bottom=Side(style="double")).bottom)
                 if col_idx in sum_cols:
                     col_let = get_column_letter(col_idx)
-                    cell.value = f"=ROUND(SUM({col_let}3:{col_let}{tot_row - 1}), {3 if col_idx == 3 else 2})"
+                    cell.value = f"=ROUND(SUM({col_let}3:{col_let}{tot_row - 1}), {3 if col_idx == 4 else 2})"
                     cell.number_format = sum_cols[col_idx]
                     cell.alignment = Alignment(horizontal="right", vertical="center")
 
-        widths = [16, 26, 15, 14, 16, 14, 13, 16, 14, 16]
+        widths = [16, 26, 14, 15, 14, 16, 14, 13, 16, 14, 16]
         for idx, width in enumerate(widths, start=1):
             ws.column_dimensions[get_column_letter(idx)].width = width
 
@@ -122,6 +124,7 @@ class ExcelBillWorkbookBuilder:
         vehicle_no: str,
         route_name: str,
         df: pd.DataFrame,
+        bagasse_type: str = "",
     ) -> None:
         """
         Write an individual A4 vehicle-route bill sheet with company header, trip rows,
@@ -158,7 +161,7 @@ class ExcelBillWorkbookBuilder:
         ws.merge_cells("A2:D2")
         ws.merge_cells("E2:J2")
         ws["A2"] = vehicle_no
-        ws["E2"] = route_name
+        ws["E2"] = f"{route_name} ({bagasse_type})" if bagasse_type else route_name
         ws["A2"].font = font_sub
         ws["E2"].font = font_sub
         ws["A2"].alignment = Alignment(horizontal="center", vertical="center")
@@ -181,6 +184,8 @@ class ExcelBillWorkbookBuilder:
 
         diesel_rate = round(float(df["Diesel_Rate"].iloc[0]), 2)
         per_ton_rate = round(float(df["Per_Ton_Rate"].iloc[0]), 2)
+
+        oil_amount = round(float(pd.to_numeric(df["Oil_Amount"], errors="coerce").fillna(0.0).iloc[0]), 2) if "Oil_Amount" in df.columns and not df.empty else 0.0
 
         # Trip Rows (starting at Row 4)
         start_row = 4
@@ -297,7 +302,9 @@ class ExcelBillWorkbookBuilder:
             ("TOTAL", f"=E{box_start+1}", "0.00", False),
             ("ADVANCE", f"=I{tot_row}", "0.00", False),
             ("DISEL", f"=H{tot_row}", "0.00", False),
-            ("NET PAYABLE", f"=ROUND(J{box_start+3}-J{box_start+4}-J{box_start+5}, 2)", "0.00", True),
+            ("OIL", oil_amount, "0.00", False),
+            ("NET PAYABLE", f"=ROUND(I{box_start+3}-I{box_start+4}-I{box_start+5}-I{box_start+6}, 2)", "0.00", True),
+
         ]
         for offset, (label, val_f, num_fmt, is_net) in enumerate(bill_rows, start=1):
             r = box_start + offset
@@ -330,13 +337,13 @@ class ExcelBillWorkbookBuilder:
 
     def build_workbook(
         self,
-        vehicle_data_map: dict[tuple[str, str], pd.DataFrame],
+        vehicle_data_map: dict[tuple[str, str, str], pd.DataFrame],
         summary_df: pd.DataFrame,
     ) -> bytes:
         """
         Create the complete Excel workbook:
         1. 'SUMMARY' sheet first
-        2. Individual A4 bill sheet for each (Vehicle_No, Route)
+        2. Individual A4 bill sheet for each (Vehicle_No, Route, Bagasse_Type)
         3. Return final workbook as bytes for Streamlit download
         """
         wb = Workbook()
@@ -346,12 +353,12 @@ class ExcelBillWorkbookBuilder:
         summary_ws.title = "SUMMARY"
         self._style_summary_sheet(summary_ws, summary_df)
 
-        # 2. Build individual A4 bill sheets for every (Vehicle_No, Route)
+        # 2. Build individual A4 bill sheets for every (Vehicle_No, Route, Bagasse_Type)
         used_titles: set[str] = {"SUMMARY"}
 
-        for (vehicle_no, route_name), df in vehicle_data_map.items():
+        for (vehicle_no, route_name, bagasse_type), df in vehicle_data_map.items():
             # Clean invalid Excel tab characters and enforce Excel's 31-char limit
-            raw_title = f"{vehicle_no}_{route_name}"
+            raw_title = f"{vehicle_no}_{route_name}_{bagasse_type}" if bagasse_type else f"{vehicle_no}_{route_name}"
             clean_title = re.sub(r"[\\/*?:\[\]]", "_", raw_title).strip()[:31] or "BILL"
 
             # Ensure unique tab names if two long names collide after 31 chars
@@ -364,7 +371,7 @@ class ExcelBillWorkbookBuilder:
             used_titles.add(final_title)
 
             ws = wb.create_sheet(title=final_title)
-            self._write_vehicle_bill_sheet(ws, vehicle_no, route_name, df)
+            self._write_vehicle_bill_sheet(ws, vehicle_no, route_name, df, bagasse_type=bagasse_type)
 
         # 3. Save workbook to memory buffer and return bytes
         buffer = BytesIO()
