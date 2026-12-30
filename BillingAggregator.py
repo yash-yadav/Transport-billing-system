@@ -312,6 +312,14 @@ class BillingAggregator:
                 total_diesel_amt = round(float(vehicle_total_diesel_amt.get(vehicle_no, 0.0)), 2)
                 total_advance = round(float(vehicle_total_advance.get(vehicle_no, 0.0)), 2)
                 oil_amount = round(float(vehicle_total_oil.get(vehicle_no, 0.0)), 2)
+
+                extra_diesel_ltr = round(total_diesel_ltr - float(clean_grp["Diesel_Litre"].sum()), 2)
+                extra_diesel_amt = round(total_diesel_amt - float(clean_grp["Diesel_Amount"].sum()), 2)
+                extra_advance = round(total_advance - float(clean_grp["Advance"].sum()), 2)
+                if extra_diesel_ltr or extra_diesel_amt or extra_advance:
+                    clean_grp.at[0, "Diesel_Litre"] = round(float(clean_grp.at[0, "Diesel_Litre"]) + extra_diesel_ltr, 2)
+                    clean_grp.at[0, "Diesel_Amount"] = round(float(clean_grp.at[0, "Diesel_Amount"]) + extra_diesel_amt, 2)
+                    clean_grp.at[0, "Advance"] = round(float(clean_grp.at[0, "Advance"]) + extra_advance, 2)
             else:
                 # Zero out Diesel_Litre / Diesel_Amount / Advance on non-primary sheets so
                 # row sums and sheet totals never double-count.
