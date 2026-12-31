@@ -119,6 +119,8 @@ class BillingAggregator:
             "Per_Ton_Rate",
             "Diesel_Rate",
             "Diesel_Amount",
+            "Driver_Payment",
+            "Labour_Per_Tan_Rate",
         ]
 
         w_df = weight_grouped_df.copy()
@@ -207,17 +209,19 @@ class BillingAggregator:
         merged = pd.merge(merged, diesel_rates_df, on="Route", how="left")
 
         if (cfg["Bagasse_Type"] != "").any():
-            ton_rates_df = cfg[["Route", "Bagasse_Type", "Per_Ton_Rate"]].drop_duplicates(
+            ton_rates_df = cfg[["Route", "Bagasse_Type", "Per_Ton_Rate", "Driver_Payment", "Labour_Per_Tan_Rate"]].drop_duplicates(
                 subset=["Route", "Bagasse_Type"], keep="last"
             )
             merged = pd.merge(merged, ton_rates_df, on=["Route", "Bagasse_Type"], how="left")
         else:
-            ton_rates_df = cfg[["Route", "Per_Ton_Rate"]].drop_duplicates(subset=["Route"], keep="last")
+            ton_rates_df = cfg[["Route", "Per_Ton_Rate", "Driver_Payment", "Labour_Per_Tan_Rate"]].drop_duplicates(subset=["Route"], keep="last")
             merged = pd.merge(merged, ton_rates_df, on="Route", how="left")
 
         merged["Per_Ton_Rate"] = pd.to_numeric(merged["Per_Ton_Rate"], errors="coerce").fillna(0.0).round(2)
         merged["Diesel_Rate"] = pd.to_numeric(merged["Diesel_Rate"], errors="coerce").fillna(0.0).round(2)
         merged["Diesel_Amount"] = (merged["Diesel_Litre"] * merged["Diesel_Rate"]).round(2)
+        merged["Driver_Payment"] = pd.to_numeric(merged.get("Driver_Payment", 0.0), errors="coerce").fillna(0.0).round(2)
+        merged["Labour_Per_Tan_Rate"] = pd.to_numeric(merged.get("Labour_Per_Tan_Rate", 0.0), errors="coerce").fillna(0.0).round(2)
 
         merged = merged.sort_values(["Vehicle_No", "Route", "Bagasse_Type", "Date"]).reset_index(drop=True)
         return merged[merged_cols]
@@ -246,6 +250,10 @@ class BillingAggregator:
             "Advance",
             "Oil_Amount",
             "Net_Payable",
+            "Labour_Per_Tan_Rate",
+            "Labour_Total",
+            "Driver_Payment",
+            "Driver_Net_Payable",
         ]
 
         if merged_df.empty:
@@ -306,12 +314,15 @@ class BillingAggregator:
             total_weight = round(float(clean_grp["T-WAIGHT"].sum()), 3)
             per_ton_rate = round(float(clean_grp["Per_Ton_Rate"].iloc[0]), 2)
             diesel_rate = round(float(clean_grp["Diesel_Rate"].iloc[0]), 2)
+            labour_rate = round(float(clean_grp["Labour_Per_Tan_Rate"].iloc[0]), 2) if "Labour_Per_Tan_Rate" in clean_grp.columns else 0.0
+            raw_driver_pay = round(float(clean_grp["Driver_Payment"].iloc[0]), 2) if "Driver_Payment" in clean_grp.columns else 0.0
 
             if is_primary:
                 total_diesel_ltr = round(float(vehicle_total_diesel_ltr.get(vehicle_no, 0.0)), 2)
                 total_diesel_amt = round(float(vehicle_total_diesel_amt.get(vehicle_no, 0.0)), 2)
                 total_advance = round(float(vehicle_total_advance.get(vehicle_no, 0.0)), 2)
                 oil_amount = round(float(vehicle_total_oil.get(vehicle_no, 0.0)), 2)
+                driver_payment = raw_driver_pay
 
                 extra_diesel_ltr = round(total_diesel_ltr - float(clean_grp["Diesel_Litre"].sum()), 2)
                 extra_diesel_amt = round(total_diesel_amt - float(clean_grp["Diesel_Amount"].sum()), 2)
@@ -330,12 +341,17 @@ class BillingAggregator:
                 total_diesel_amt = 0.0
                 total_advance = 0.0
                 oil_amount = 0.0
+                driver_payment = 0.0
 
             clean_grp["Oil_Amount"] = oil_amount
+            clean_grp["Driver_Payment"] = driver_payment
+            clean_grp["Labour_Per_Tan_Rate"] = labour_rate
             vehicle_dfs[key] = clean_grp
 
             freight_total = round(total_weight * per_ton_rate, 2)
             net_payable = round(freight_total - total_advance - total_diesel_amt - oil_amount, 2)
+            labour_total = round(total_weight * labour_rate, 2)
+            driver_net_payable = round(labour_total + driver_payment - total_advance, 2)
 
             summary_rows.append(
                 {
@@ -351,6 +367,10 @@ class BillingAggregator:
                     "Advance": total_advance,
                     "Oil_Amount": oil_amount,
                     "Net_Payable": net_payable,
+                    "Labour_Per_Tan_Rate": labour_rate,
+                    "Labour_Total": labour_total,
+                    "Driver_Payment": driver_payment,
+                    "Driver_Net_Payable": driver_net_payable,
                 }
             )
 

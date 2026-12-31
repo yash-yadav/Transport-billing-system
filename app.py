@@ -157,7 +157,7 @@ class BillingStreamlitApp:
             type="primary",
             use_container_width=True,
         )
-        return weight_files, config_file, diesel_file, advance_file, date_format, generate_clicked
+        return weight_files, config_file, diesel_file, advance_file, vehicle_master_file, date_format, generate_clicked
 
     def handle_generate_click(
         self,
@@ -166,6 +166,7 @@ class BillingStreamlitApp:
         diesel_file: Any,
         advance_file: Any,
         date_format: str,
+        vehicle_master_file: Any = None,
     ) -> None:
         """
         Validate inputs, clean via Class 1, aggregate via Class 2,
@@ -190,6 +191,25 @@ class BillingStreamlitApp:
             st.warning("Please select or enter a Date Format before generating the report.")
             return
 
+        if vehicle_master_file is not None:
+            try:
+                mismatches = self.loader.check_vehicles_against_master(
+                    vehicle_file=vehicle_master_file,
+                    weight_files=weight_files,
+                    diesel_file=diesel_file,
+                    advance_file=advance_file,
+                )
+                if mismatches:
+                    lines = [f"- **{fname}**: {', '.join(vehs)}" for fname, vehs in mismatches.items()]
+                    st.error(
+                        "Cannot generate billing report. These vehicle numbers are not in the Vehicle Master file:\n"
+                        + "\n".join(lines)
+                    )
+                    return
+            except Exception as exc:
+                st.error(f"Vehicle check failed: {exc}")
+                return
+
         try:
             with st.spinner("Cleaning and merging weight, diesel, and advance records..."):
                 # Step 1: Clean data with Class 1
@@ -211,16 +231,23 @@ class BillingStreamlitApp:
                     oil_by_vehicle_route=cleaned.oil_by_vehicle_route                                                                            
                 )
 
-                # Step 3: Build multi-sheet Excel workbook with Class 3
+                # Step 3: Build multi-sheet Excel workbooks with Class 3 (Owner + Driver & Labour)
                 workbook_bytes: bytes = self.builder.build_workbook(
                     vehicle_data_map=vehicle_datasets,
                     summary_df=summary_df,
+                    mode="owner",
+                )
+                driver_workbook_bytes: bytes = self.builder.build_workbook(
+                    vehicle_data_map=vehicle_datasets,
+                    summary_df=summary_df,
+                    mode="driver_labour",
                 )
 
             timestamp = datetime.now().strftime("%Y%m%d_%H%M")
             st.session_state[self.STATE_PROCESSED] = {
                 "vehicle_datasets": vehicle_datasets,
                 "summary_df": summary_df,
+                "driver_workbook_bytes": driver_workbook_bytes,
             }
             st.session_state[self.STATE_NOTICES] = cleaned.notices
             st.session_state[self.STATE_WORKBOOK_BYTES] = workbook_bytes
@@ -259,14 +286,23 @@ class BillingStreamlitApp:
         st.divider()
         st.subheader("2. Download Complete Excel & Select Vehicle for Xerox")
 
-        col_dl, col_info = st.columns([2, 3])
-        with col_dl:
+        col_dl1, col_dl2, col_info = st.columns([2, 2, 3])
+        with col_dl1:
             st.download_button(
-                label="Download Complete Excel (All Vehicles)",
+                label="Download Owner Excel (All Vehicles)",
                 data=workbook_bytes,
                 file_name=output_filename,
                 mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
                 type="primary",
+                use_container_width=True,
+            )
+        with col_dl2:
+            driver_bytes = processed.get("driver_workbook_bytes", b"")
+            st.download_button(
+                label="For Driver & Labour (Excel)",
+                data=driver_bytes,
+                file_name=f"Driver_Labour_{output_filename}",
+                mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
                 use_container_width=True,
             )
         with col_info:
@@ -311,6 +347,7 @@ class BillingStreamlitApp:
         route_name: str,
         bagasse_type: str,
         df: pd.DataFrame,
+        view_mode: str = "Owner",
     ) -> str:
         """Build an exact A4 print-ready HTML document matching JAY JALARAM CARTING."""
         diesel_rate = float(df["Diesel_Rate"].iloc[0])
@@ -358,6 +395,30 @@ class BillingStreamlitApp:
         safe_vehicle = html.escape(vehicle_no)
         safe_route = html.escape(route_name)
         safe_bagasse = html.escape((bagasse_type or "").strip() or "GENERAL")
+
+        if view_mode == "Driver & Labour":
+            labour_rate = round(float(df["Labour_Per_Tan_Rate"].iloc[0]), 2) if "Labour_Per_Tan_Rate" in df.columns and not df.empty else 0.0
+            driver_pay = round(float(df["Driver_Payment"].iloc[0]), 2) if "Driver_Payment" in df.columns and not df.empty else 0.0
+            labour_total = round(total_weight * labour_rate, 2)
+            driver_net = round(labour_total + driver_pay - total_advance, 2)
+            bill_info_rows_html = f"""
+                            <tr><td class="bold">WEIGHT</td><td class="right bold">{self._format_num(total_weight, 3)}</td></tr>
+                            <tr><td class="bold">LABOUR RATE</td><td class="right bold">{self._format_num(labour_rate, 2)}</td></tr>
+                            <tr><td class="bold">LABOUR TOTAL</td><td class="right bold">{self._format_num(labour_total, 2)}</td></tr>
+                            <tr><td class="bold">DRIVER PAYMENT</td><td class="right bold">{self._format_num(driver_pay, 2)}</td></tr>
+                            <tr><td class="bold">ADVANCE</td><td class="right bold">{self._format_num(total_advance, 2)}</td></tr>
+                            <tr class="net-row"><td>NET PAYABLE</td><td class="right">{self._format_num(driver_net, 2)}</td></tr>
+            """
+        else:
+            bill_info_rows_html = f"""
+                            <tr><td class="bold">WAIGHT</td><td class="right bold">{self._format_num(total_weight, 3)}</td></tr>
+                            <tr><td class="bold">RATE</td><td class="right bold">{self._format_num(per_ton_rate, 2)}</td></tr>
+                            <tr><td class="bold">TOTAL</td><td class="right bold">{self._format_num(freight_total, 2)}</td></tr>
+                            <tr><td class="bold">ADVANCE</td><td class="right bold">{self._format_num(total_advance, 2)}</td></tr>
+                            <tr><td class="bold">DISEL</td><td class="right bold">{self._format_num(total_diesel_amt, 2)}</td></tr>
+                            <tr><td class="bold">OIL</td><td class="right bold">{self._format_num(total_oil, 2)}</td></tr>
+                            <tr class="net-row"><td>NET PAYABLE</td><td class="right">{self._format_num(net_payable, 2)}</td></tr>
+            """
 
         return f"""
         <!DOCTYPE html>
@@ -560,33 +621,7 @@ class BillingStreamlitApp:
                     <div class="bill-box">
                         <table>
                             <tr><th colspan="2" class="box-title">BILL INFORMATION</th></tr>
-                            <tr>
-                                <td class="bold">WAIGHT</td>
-                                <td class="right bold">{self._format_num(total_weight, 3)}</td>
-                            </tr>
-                            <tr>
-                                <td class="bold">RATE</td>
-                                <td class="right bold">{self._format_num(per_ton_rate, 2)}</td>
-                            </tr>
-                            <tr>
-                                <td class="bold">TOTAL</td>
-                                <td class="right bold">{self._format_num(freight_total, 2)}</td>
-                            </tr>
-                            <tr>
-                                <td class="bold">ADVANCE</td>
-                                <td class="right bold">{self._format_num(total_advance, 2)}</td>
-                            </tr>
-                            <tr>
-                                <td class="bold">DISEL</td>
-                                <td class="right bold">{self._format_num(total_diesel_amt, 2)}</td>
-                            </tr>
-                            <tr>
-                                <td class="bold">OIL</td>
-                                <td class="right bold">{self._format_num(total_oil, 2)}</td>
-                            </tr>
-                            <tr class="net-row">
-                                <td>NET PAYABLE</td>
-                                <td class="right">{self._format_num(net_payable, 2)}</td>
+                            {bill_info_rows_html}
                             </tr>
                         </table>
                     </div>
@@ -610,7 +645,8 @@ class BillingStreamlitApp:
 
         bag_label = str(bagasse_type).strip() or "GENERAL"
         st.subheader(f"3. A4 Xerox Preview — {vehicle_no} | {route_name} | {bag_label}")
-        html_doc = self._build_a4_html(vehicle_no, route_name, bagasse_type, df)
+        view_mode = st.radio("Select Bill View", ["Owner", "Driver & Labour"], horizontal=True)
+        html_doc = self._build_a4_html(vehicle_no, route_name, bagasse_type, df, view_mode=view_mode)
 
         estimated_height = max(560, 340 + len(df) * 24)
         components.html(html_doc, height=estimated_height, scrolling=True)
@@ -624,10 +660,12 @@ class BillingStreamlitApp:
         st.title(f"{self.COMPANY_NAME} — Automated Vehicle Billing")
         
 
-        weight_files, config_file, diesel_file, advance_file, date_format, generate_clicked = self.render_upload_section()
+        weight_files, config_file, diesel_file, advance_file, vehicle_master_file, date_format, generate_clicked = self.render_upload_section()
 
         if generate_clicked:
-            self.handle_generate_click(weight_files, config_file, diesel_file, advance_file, date_format)
+            self.handle_generate_click(
+                weight_files, config_file, diesel_file, advance_file, date_format, vehicle_master_file
+            )
 
         selected_key = self.render_download_and_search_section()
         if selected_key is not None:

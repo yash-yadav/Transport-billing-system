@@ -125,6 +125,7 @@ class ExcelBillWorkbookBuilder:
         route_name: str,
         df: pd.DataFrame,
         bagasse_type: str = "",
+        mode: str = "owner",
     ) -> None:
         """
         Write an individual A4 vehicle-route bill sheet with company header, trip rows,
@@ -296,16 +297,27 @@ class ExcelBillWorkbookBuilder:
             ws.cell(row=box_start, column=c).fill = dark_fill
             ws.cell(row=box_start, column=c).border = box_border
 
-        bill_rows = [
-            ("WAIGHT", f"=E{tot_row}", "0.000", False),
-            ("RATE", per_ton_rate, "0.00", False),
-            ("TOTAL", f"=E{box_start+1}", "0.00", False),
-            ("ADVANCE", f"=I{tot_row}", "0.00", False),
-            ("DISEL", f"=H{tot_row}", "0.00", False),
-            ("OIL", oil_amount, "0.00", False),
-            ("NET PAYABLE", f"=ROUND(I{box_start+3}-I{box_start+4}-I{box_start+5}-I{box_start+6}, 2)", "0.00", True),
-
-        ]
+        if mode == "driver_labour":
+            labour_rate = round(float(df["Labour_Per_Tan_Rate"].iloc[0]), 2) if "Labour_Per_Tan_Rate" in df.columns and not df.empty else 0.0
+            driver_pay = round(float(df["Driver_Payment"].iloc[0]), 2) if "Driver_Payment" in df.columns and not df.empty else 0.0
+            bill_rows = [
+                ("WEIGHT", f"=E{tot_row}", "0.000", False),
+                ("LABOUR RATE", labour_rate, "0.00", False),
+                ("LABOUR TOTAL", f"=ROUND(I{box_start+1}*I{box_start+2}, 2)", "0.00", False),
+                ("DRIVER PAYMENT", driver_pay, "0.00", False),
+                ("ADVANCE", f"=I{tot_row}", "0.00", False),
+                ("NET PAYABLE", f"=ROUND(I{box_start+3}+I{box_start+4}-I{box_start+5}, 2)", "0.00", True),
+            ]
+        else:
+            bill_rows = [
+                ("WAIGHT", f"=E{tot_row}", "0.000", False),
+                ("RATE", per_ton_rate, "0.00", False),
+                ("TOTAL", f"=E{box_start+1}", "0.00", False),
+                ("ADVANCE", f"=I{tot_row}", "0.00", False),
+                ("DISEL", f"=H{tot_row}", "0.00", False),
+                ("OIL", oil_amount, "0.00", False),
+                ("NET PAYABLE", f"=ROUND(I{box_start+3}-I{box_start+4}-I{box_start+5}-I{box_start+6}, 2)", "0.00", True),
+            ]
         for offset, (label, val_f, num_fmt, is_net) in enumerate(bill_rows, start=1):
             r = box_start + offset
             ws.merge_cells(start_row=r, start_column=7, end_row=r, end_column=8)
@@ -339,6 +351,7 @@ class ExcelBillWorkbookBuilder:
         self,
         vehicle_data_map: dict[tuple[str, str, str], pd.DataFrame],
         summary_df: pd.DataFrame,
+        mode: str = "owner",
     ) -> bytes:
         """
         Create the complete Excel workbook:
@@ -371,7 +384,7 @@ class ExcelBillWorkbookBuilder:
             used_titles.add(final_title)
 
             ws = wb.create_sheet(title=final_title)
-            self._write_vehicle_bill_sheet(ws, vehicle_no, route_name, df, bagasse_type=bagasse_type)
+            self._write_vehicle_bill_sheet(ws, vehicle_no, route_name, df, bagasse_type=bagasse_type, mode=mode)
 
         # 3. Save workbook to memory buffer and return bytes
         buffer = BytesIO()

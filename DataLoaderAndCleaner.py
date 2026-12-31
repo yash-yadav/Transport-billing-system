@@ -264,7 +264,7 @@ class DataLoaderAndCleaner:
             raw_df = pd.read_excel(config_file, sheet_name="Route_Config", engine="openpyxl")
             raw_df = self.keep_and_clean_columns(
                     raw_df,
-                    ["Route", "Bagasse_Type", "Per_Ton_Rate", "Diesel_Rate"]
+                    ["Route", "Bagasse_Type", "Per_Ton_Rate", "Diesel_Rate", "Driver_Payment", "Labour_Per_Tan_Rate"]
                 )
         except Exception as exc:
             raise InvalidInputFileError(
@@ -275,7 +275,7 @@ class DataLoaderAndCleaner:
 
         df = self._clean_text_and_rows(raw_df, file_name, notices)
 
-        required = ["Route", "Bagasse_Type", "Per_Ton_Rate", "Diesel_Rate"]
+        required = ["Route", "Bagasse_Type", "Per_Ton_Rate", "Diesel_Rate", "Driver_Payment", "Labour_Per_Tan_Rate"]
         missing_cols = [c for c in required if c not in df.columns]
         if missing_cols:
             raise InvalidInputFileError(
@@ -310,8 +310,14 @@ class DataLoaderAndCleaner:
         df["Diesel_Rate"] = self._clean_number(
             df["Diesel_Rate"], "Diesel_Rate", file_name, df["_excel_row"], round_to=2, allow_zero=False
         )
+        df["Driver_Payment"] = self._clean_number(
+            df["Driver_Payment"], "Driver_Payment", file_name, df["_excel_row"], round_to=2, allow_zero=True
+        )
+        df["Labour_Per_Tan_Rate"] = self._clean_number(
+            df["Labour_Per_Tan_Rate"], "Labour_Per_Tan_Rate", file_name, df["_excel_row"], round_to=2, allow_zero=True
+        )
 
-        return df[["Route", "Bagasse_Type", "Per_Ton_Rate", "Diesel_Rate"]].drop_duplicates(
+        return df[["Route", "Bagasse_Type", "Per_Ton_Rate", "Diesel_Rate", "Driver_Payment", "Labour_Per_Tan_Rate"]].drop_duplicates(
             subset=["Route", "Bagasse_Type"], keep="last"
         ).reset_index(drop=True)
 
