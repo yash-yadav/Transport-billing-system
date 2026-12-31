@@ -93,6 +93,13 @@ class BillingStreamlitApp:
                 help="Must contain Date, Vehicle_No, Advance, Remark (and optional Route).",
             )
 
+        vehicle_master_file = st.file_uploader(
+            "Vehicle Master File (.xlsx) — Optional Check",
+            type=["xlsx"],
+            accept_multiple_files=False,
+            help="Upload a master Excel file with a Vehicle_No column to verify all vehicle numbers before billing.",
+        )
+
         # Date format dropdown with Custom option
         date_options = [
             "DD/MM/YYYY",
@@ -117,6 +124,33 @@ class BillingStreamlitApp:
             ).strip()
         else:
             date_format = selected_fmt
+
+        check_vehicles_clicked = st.button(
+            "Check Vehicle Numbers",
+            use_container_width=True,
+        )
+        if check_vehicles_clicked:
+            if vehicle_master_file is None or not weight_files or diesel_file is None or advance_file is None:
+                st.warning("Please upload Vehicle Master, Weight, Diesel, and Advance files to check vehicle numbers.")
+            else:
+                try:
+                    mismatches = DataLoaderAndCleaner().check_vehicles_against_master(
+                        vehicle_file=vehicle_master_file,
+                        weight_files=weight_files,
+                        diesel_file=diesel_file,
+                        advance_file=advance_file,
+                    )
+                    if not mismatches:
+                        st.success("All vehicle numbers are verified against the Vehicle Master file. You can now generate your billing report.")
+                    else:
+                        lines = [f"- **{fname}**: {', '.join(vehs)}" for fname, vehs in mismatches.items()]
+                        st.warning(
+                            "Some vehicle numbers were not found in the Vehicle Master file:\n"
+                            + "\n".join(lines)
+                            + "\n\nPlease fix any typing mistakes or ignore if intentional and proceed to Generate Billing Report."
+                        )
+                except Exception as exc:
+                    st.error(f"Vehicle check failed: {exc}")
 
         generate_clicked = st.button(
             "Generate Billing Report",

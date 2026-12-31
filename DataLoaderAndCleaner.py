@@ -644,3 +644,67 @@ class DataLoaderAndCleaner:
             notices=notices,
             oil_by_vehicle_route=oil_map,
         )
+
+    @staticmethod
+    def _clean_vehicle_series(series: pd.Series) -> set[str]:
+        """Normalize full Vehicle_No values (e.g. GJ31T1914) and return unique non-empty set."""
+        cleaned = series.dropna().astype(str).apply(lambda v: re.sub(r"[^A-Z0-9]", "", v.strip().upper()))
+        return {v for v in cleaned if v}
+
+    def load_vehicle_master(self, vehicle_file: BinaryIO | str | Path) -> set[str]:
+        """Load and clean the master Vehicle_No Excel file."""
+        file_name = Path(getattr(vehicle_file, "name", None) or str(vehicle_file)).name
+        try:
+            if hasattr(vehicle_file, "seek"):
+                vehicle_file.seek(0)
+            raw_df = pd.read_excel(vehicle_file, sheet_name=0, engine="openpyxl")
+        except Exception as exc:
+            raise InvalidInputFileError(
+                f"Could not read vehicle master file '{file_name}': {exc}",
+                file_name=file_name,
+            ) from exc
+
+        raw_df = self.keep_and_clean_columns(raw_df, ["Vehicle_No"])
+        df = self._clean_text_and_rows(raw_df, file_name, [])
+        if "Vehicle_No" not in df.columns:
+            raise InvalidInputFileError(
+                f"Missing column 'Vehicle_No' in '{file_name}'.",
+                file_name=file_name,
+                missing_columns=["Vehicle_No"],
+            )
+        return self._clean_vehicle_series(df["Vehicle_No"])
+
+    def check_vehicles_against_master(
+        self,
+        vehicle_file: BinaryIO | str | Path,
+        weight_files: Sequence[BinaryIO | str | Path],
+        diesel_file: BinaryIO | str | Path,
+        advance_file: BinaryIO | str | Path,
+    ) -> dict[str, list[str]]:
+        """
+        Clean master, weight, diesel, and advance files, then return any full Vehicle_No
+        values present in weight/diesel/advance that are missing from the master file.
+        """
+        master_vehicles = self.load_vehicle_master(vehicle_file)
+        mismatches: dict[str, list[str]] = {}
+
+        def _extract_vehicles(src: BinaryIO | str | Path) -> tuple[str, set[str]]:
+            fname = Path(getattr(src, "name", None) or str(src)).name
+            if hasattr(src, "seek"):
+                src.seek(0)
+            raw = pd.read_excel(src, sheet_name=0, engine="openpyxl")
+            raw = self.keep_and_clean_columns(raw, ["Vehicle_No"])
+            cleaned_df = self._clean_text_and_rows(raw, fname, [])
+            if "Vehicle_No" not in cleaned_df.columns or cleaned_df.empty:
+                return fname, set()
+            return fname, self._clean_vehicle_series(cleaned_df["Vehicle_No"])
+
+        for src in [*weight_files, diesel_file, advance_file]:
+            if src is None:
+                continue
+            fname, found = _extract_vehicles(src)
+            missing = sorted(found - master_vehicles)
+            if missing:
+                mismatches[fname] = missing
+
+        return mismatches
